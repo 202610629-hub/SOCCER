@@ -1,0 +1,2261 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>네온 레전드 사커 (Multiplayer Edition)</title>
+    <!-- Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        body {
+            user-select: none;
+            -webkit-user-select: none;
+            touch-action: none; /* 태블릿 터치 스크롤 방지 */
+        }
+    </style>
+    <!-- Firebase Libraries -->
+    <script type="module">
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+        import { getAuth, signInAnonymously, onAuthStateChanged, signInWithCustomToken } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+        import { getFirestore, doc, setDoc, getDoc, collection, onSnapshot, updateDoc, deleteDoc } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+
+        // 글로벌 Firebase 설정 환경 변수 로드
+        const app_id = typeof __app_id !== 'undefined' ? __app_id : 'neon-soccer-game';
+        const rawConfig = typeof __firebase_config !== 'undefined' ? __firebase_config : null;
+        
+        let db = null;
+        let auth = null;
+        let userId = null;
+
+        if (rawConfig) {
+            try {
+                const firebaseConfig = JSON.parse(rawConfig);
+                const app = initializeApp(firebaseConfig);
+                auth = getAuth(app);
+                db = getFirestore(app);
+                
+                const initAuth = async () => {
+                    if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
+                        await signInWithCustomToken(auth, __initial_auth_token);
+                    } else {
+                        await signInAnonymously(auth);
+                    }
+                };
+                initAuth();
+                onAuthStateChanged(auth, (user) => {
+                    if (user) {
+                        userId = user.uid;
+                        window.myUserId = userId;
+                        console.log("Authenticated as:", userId);
+                        
+                        const indicator = document.getElementById('online-status-indicator');
+                        const text = document.getElementById('online-status-text');
+                        const btnCreate = document.getElementById('btn-create-room');
+                        const btnJoin = document.getElementById('btn-join-room');
+
+                        if (indicator) {
+                            indicator.classList.remove('bg-amber-500');
+                            indicator.classList.add('bg-emerald-500');
+                        }
+                        if (text) text.innerText = "온라인 연결됨";
+                        if (btnCreate) btnCreate.disabled = false;
+                        if (btnJoin) btnJoin.disabled = false;
+                    }
+                });
+            } catch (err) {
+                console.error("Firebase init failed, running in Offline-Only Mode:", err);
+            }
+        }
+
+        window.firebaseDb = db;
+        window.firebaseAppId = app_id;
+    </script>
+</head>
+<body class="bg-slate-950 text-white min-h-screen flex flex-col items-center justify-between p-2 md:p-4 font-sans overflow-hidden">
+
+    <!-- 상단 헤더 및 스코어 보드 -->
+    <header class="w-full max-w-4xl flex flex-col items-center gap-2 z-10">
+        <div class="flex items-center justify-between w-full px-4">
+            <h1 class="text-xl md:text-3xl font-extrabold tracking-wider bg-clip-text text-transparent bg-gradient-to-r from-yellow-400 to-amber-500">
+                LEGENDS SOCCER
+            </h1>
+            <div class="flex items-center gap-2 bg-slate-900 border border-slate-800 px-3 py-1 rounded-full text-xs md:text-sm">
+                <span id="online-status-indicator" class="inline-block w-2.5 h-2.5 rounded-full bg-amber-500 animate-pulse"></span>
+                <span id="online-status-text" class="text-slate-300 font-medium">오프라인 모드</span>
+            </div>
+        </div>
+
+        <div class="w-full grid grid-cols-3 bg-slate-900/80 backdrop-blur border border-slate-800 rounded-2xl p-3 py-1.5 md:p-4 shadow-2xl items-center">
+            <!-- 블루 팀 (Player 1) -->
+            <div class="flex flex-col items-center">
+                <span id="player-char-label" class="text-[10px] md:text-xs text-slate-400 font-medium uppercase">PLAYER 1</span>
+                <!-- 오류 해결 포인트: 스크립트와 동일한 ID 매칭 완료 -->
+                <span id="player-char-name" class="text-xs md:text-sm font-bold text-cyan-400 tracking-wider">BLUE</span>
+                <span id="score-blue" class="text-3xl md:text-5xl font-black text-cyan-300 drop-shadow-[0_0_10px_rgba(34,211,238,0.5)]">0</span>
+            </div>
+            
+            <!-- 타이머 -->
+            <div class="flex flex-col items-center justify-center border-x border-slate-800 px-2">
+                <span class="text-[10px] md:text-xs text-slate-500 font-semibold tracking-widest uppercase">남은 시간</span>
+                <span id="game-timer" class="text-2xl md:text-4xl font-mono font-bold text-amber-400">02:00</span>
+                <button id="btn-pause" class="mt-1 text-[10px] md:text-xs text-slate-400 hover:text-white bg-slate-800 px-2 py-0.5 rounded transition">
+                    일시정지
+                </button>
+            </div>
+
+            <!-- 레드 팀 (Player 2 / BOT) -->
+            <div class="flex flex-col items-center">
+                <span id="ai-char-label" class="text-[10px] md:text-xs text-slate-400 font-medium uppercase">PLAYER 2 (BOT)</span>
+                <!-- 오류 해결 포인트: 스크립트와 동일한 ID 매칭 완료 -->
+                <span id="ai-char-name" class="text-xs md:text-sm font-bold text-rose-500 tracking-wider">RED</span>
+                <span id="score-red" class="text-3xl md:text-5xl font-black text-rose-500 drop-shadow-[0_0_10px_rgba(244,63,94,0.5)]">0</span>
+            </div>
+        </div>
+    </header>
+
+    <!-- 게임 캔버스 영역 -->
+    <main class="relative w-full max-w-4xl flex-grow flex items-center justify-center my-2 md:my-4">
+        <div id="canvas-container" class="relative w-full aspect-[16/9] bg-slate-900 rounded-3xl overflow-hidden border-2 border-slate-800 shadow-[0_0_30px_rgba(0,0,0,0.8)]">
+            <canvas id="game-canvas" class="w-full h-full block"></canvas>
+
+            <!-- 📱 태블릿/모바일 전용 양옆 가상 조작기 -->
+            <div id="tablet-controls" class="absolute inset-0 pointer-events-none flex justify-between items-end pb-6 px-6 z-20 md:hidden">
+                <div class="pointer-events-auto flex gap-3">
+                    <button id="btn-touch-left" class="w-16 h-16 bg-slate-900/60 active:bg-cyan-500/50 border border-slate-600/50 rounded-full flex items-center justify-center text-white backdrop-blur-md active:scale-90 transition-all shadow-lg">
+                        <svg class="w-8 h-8" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="3" d="M15 19l-7-7 7-7"/></svg>
+                    </button>
+                    <button id="btn-touch-right" class="w-16 h-16 bg-slate-900/60 active:bg-cyan-500/50 border border-slate-600/50 rounded-full flex items-center justify-center text-white backdrop-blur-md active:scale-90 transition-all shadow-lg">
+                        <svg class="w-8 h-8" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="3" d="M9 5l7 7-7 7"/></svg>
+                    </button>
+                </div>
+
+                <!-- 모바일 가이드 텍스트 -->
+                <div id="mobile-guide-text" class="pointer-events-none text-center text-[10px] text-slate-500 font-medium pb-2 select-none">
+                    화면 터치패드로<br>P1을 조작하세요.
+                </div>
+
+                <div class="pointer-events-auto">
+                    <button id="btn-touch-jump" class="w-20 h-20 bg-gradient-to-tr from-cyan-600/70 to-blue-500/70 active:from-cyan-500 active:to-blue-400 border border-cyan-400/50 rounded-full flex items-center justify-center text-white font-black text-lg shadow-[0_0_20px_rgba(34,211,238,0.3)] backdrop-blur-md active:scale-90 transition-all">
+                        JUMP
+                    </button>
+                </div>
+            </div>
+
+            <!-- 카운트다운 오버레이 -->
+            <div id="countdown-overlay" class="absolute inset-0 bg-black/60 flex items-center justify-center transition-all duration-300 hidden z-30">
+                <div class="text-center">
+                    <div id="countdown-text" class="text-7xl md:text-9xl font-black text-yellow-400 animate-bounce">3</div>
+                    <div id="countdown-subtext" class="text-sm md:text-lg text-slate-300 font-medium tracking-wider mt-2">준비하세요!</div>
+                </div>
+            </div>
+
+            <!-- 골 세레머니 오버레이 -->
+            <div id="goal-overlay" class="absolute inset-0 bg-cyan-950/70 flex items-center justify-center transition-all duration-300 hidden z-30">
+                <div class="text-center scale-95 animate-pulse">
+                    <div class="text-5xl md:text-8xl font-black text-amber-400 tracking-widest drop-shadow-[0_0_20px_rgba(251,191,36,0.8)]">
+                        GOAL!!!
+                    </div>
+                    <div id="goal-announcement" class="text-lg md:text-2xl font-bold mt-2 text-white">블루 팀 득점!</div>
+                </div>
+            </div>
+
+            <!-- 게임 메뉴 / 설정 / 멀티플레이 모달 -->
+            <div id="menu-modal" class="absolute inset-0 bg-slate-950/95 flex items-center justify-center z-40 overflow-y-auto">
+                <div class="bg-slate-900 border border-slate-800 p-5 md:p-6 rounded-3xl max-w-lg w-11/12 text-center shadow-2xl my-4">
+                    <h2 id="modal-title" class="text-xl md:text-2xl font-black text-white mb-1">LEGENDS SOCCER</h2>
+                    <p id="modal-desc" class="text-[11px] md:text-xs text-slate-400 mb-4 leading-relaxed">
+                        실제 전설적인 축구 선수들의 피지컬과 킹받는 코믹 세레머니를 직접 골라 오프라인 또는 온라인 대전을 펼치세요!
+                    </p>
+
+                    <!-- 게임 모드 선택 -->
+                    <div class="mb-4 text-left bg-slate-950 p-2 rounded-xl border border-slate-800">
+                        <label class="block text-[10px] font-bold text-slate-400 mb-1">게임 모드 선택</label>
+                        <div class="grid grid-cols-3 gap-2">
+                            <button onclick="setGameMode('1p')" id="mode-1p" class="py-1.5 text-xs font-bold rounded-lg bg-cyan-500/20 text-cyan-400 border border-cyan-500/50 transition">1인용 (VS AI)</button>
+                            <button onclick="setGameMode('2p')" id="mode-2p" class="py-1.5 text-xs font-bold rounded-lg bg-slate-800 text-slate-400 border border-transparent transition">2인용 (로컬)</button>
+                            <button onclick="setGameMode('online')" id="mode-online" class="py-1.5 text-xs font-bold rounded-lg bg-slate-800 text-slate-400 border border-transparent transition">온라인 대전</button>
+                        </div>
+                    </div>
+
+                    <!-- 온라인 멀티플레이 로비 패널 -->
+                    <div id="online-lobby-panel" class="mb-4 hidden text-left bg-slate-950 p-3 rounded-xl border border-slate-800">
+                        <label class="block text-[10px] font-bold text-amber-400 mb-2">온라인 멀티플레이 제어</label>
+                        <div class="grid grid-cols-2 gap-2 mb-2">
+                            <button id="btn-create-room" onclick="createOnlineRoom()" class="py-2 text-xs font-bold rounded-lg bg-slate-800 text-white border border-slate-700 hover:bg-slate-700 transition" disabled>
+                                ➕ 방 만들기
+                            </button>
+                            <div class="flex gap-1">
+                                <input type="text" id="room-code-input" placeholder="코드 입력" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-2 text-xs font-bold text-center text-white focus:outline-none focus:border-cyan-500">
+                                <button id="btn-join-room" onclick="joinOnlineRoom()" class="py-2 px-3 text-xs font-bold rounded-lg bg-cyan-600 hover:bg-cyan-500 text-white transition" disabled>
+                                    참가
+                                </button>
+                            </div>
+                        </div>
+                        <div id="room-status-info" class="text-[11px] text-slate-400 text-center font-medium py-1">
+                            온라인 대전을 사용하려면 방을 만들거나 친구의 코드를 입력하세요.
+                        </div>
+                    </div>
+
+                    <!-- 캐릭터 및 세레머니 선택 -->
+                    <div class="mb-4 text-left">
+                        <div class="flex items-center justify-between mb-1.5">
+                            <label class="block text-xs font-bold text-slate-400">레전드 선수 선택</label>
+                            <div class="flex gap-1">
+                                <button onclick="setSelectorPlayer(1)" id="selector-p1" class="px-2 py-0.5 text-[10px] font-extrabold rounded bg-cyan-500/20 text-cyan-400 border border-cyan-500/50">P1 선택</button>
+                                <button onclick="setSelectorPlayer(2)" id="selector-p2" class="px-2 py-0.5 text-[10px] font-extrabold rounded bg-slate-800 text-slate-400 border border-transparent">P2 선택</button>
+                            </div>
+                        </div>
+                        <div id="char-selection-grid" class="grid grid-cols-4 gap-1.5 mb-2.5"></div>
+
+                        <div class="mb-2.5">
+                            <label class="block text-xs font-bold text-slate-400 mb-1.5">코믹 골 세레머니 선택</label>
+                            <div id="celeb-selection-grid" class="grid grid-cols-5 gap-1.5 mb-1.5"></div>
+                            <p id="celeb-info-desc" class="text-[10px] text-slate-500 italic truncate"></p>
+                        </div>
+                        
+                        <div id="char-info-panel" class="bg-slate-950/80 border border-slate-800/80 rounded-xl p-2.5 flex items-center gap-3">
+                            <div id="char-preview-bubble" class="w-8 h-8 rounded-full flex-shrink-0 border-2 border-white/45 flex items-center justify-center overflow-hidden">
+                                <span class="w-3.5 h-3.5 rounded-full"></span>
+                            </div>
+                            <div class="flex-grow min-w-0">
+                                <div class="flex justify-between items-center">
+                                    <span id="char-info-name" class="font-bold text-xs text-white">리오 메시</span>
+                                    <div class="text-[10px] text-slate-400 flex gap-2">
+                                        <span>속도: <b id="stat-speed-stars" class="text-amber-400">★★★</b></span>
+                                        <span>점프: <b id="stat-jump-stars" class="text-amber-400">★★★</b></span>
+                                    </div>
+                                </div>
+                                <p id="char-info-desc" class="text-[10px] text-slate-400 mt-0.5 truncate">낮은 무게중심과 환상적인 슛을 구사하는 축구의 신</p>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- AI 난이도 설정 패널 -->
+                    <div id="difficulty-setting-panel" class="mb-4 text-left bg-slate-950 p-2.5 rounded-xl border border-slate-800">
+                        <label class="block text-[10px] font-bold text-slate-400 mb-1">AI 난이도 설정</label>
+                        <div class="grid grid-cols-3 gap-2">
+                            <button onclick="setDifficulty('easy')" id="diff-easy" class="py-1 text-xs font-bold rounded-lg bg-slate-800 text-slate-400 border border-transparent transition">쉬움</button>
+                            <button onclick="setDifficulty('normal')" id="diff-normal" class="py-1 text-xs font-bold rounded-lg bg-cyan-500/20 text-cyan-400 border border-cyan-500/50 transition">보통</button>
+                            <button onclick="setDifficulty('hard')" id="diff-hard" class="py-1 text-xs font-bold rounded-lg bg-slate-800 text-slate-400 border border-transparent transition">어려움</button>
+                        </div>
+                    </div>
+
+                    <!-- 컨트롤 가이드 -->
+                    <div id="control-instructions" class="hidden md:grid grid-cols-2 gap-4 text-left text-[11px] mb-4 text-slate-400 border-t border-slate-800 pt-3">
+                        <div>
+                            <span class="font-bold text-cyan-400 block mb-0.5">Player 1 (BLUE) 조작</span>
+                            A / D: 좌우 이동<br>
+                            W: 점프
+                        </div>
+                        <div id="controls-p2-guide">
+                            <span class="font-bold text-rose-400 block mb-0.5">Player 2 (RED/BOT) 조작</span>
+                            ← / →: 좌우 이동<br>
+                            ↑: 점프
+                        </div>
+                    </div>
+
+                    <!-- 게임 시작 버튼 -->
+                    <button id="btn-start" class="w-full bg-gradient-to-r from-cyan-500 to-blue-600 hover:from-cyan-400 hover:to-blue-500 text-white font-extrabold py-2.5 px-6 rounded-xl transition shadow-lg shadow-cyan-500/25 active:scale-95 text-sm">
+                        경기 시작하기
+                    </button>
+                </div>
+            </div>
+        </div>
+    </main>
+
+    <!-- 게임 구동 용 스크립트 -->
+    <script type="module">
+        import { doc, setDoc, updateDoc, onSnapshot, getDoc, deleteDoc } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+
+        // --- 8종의 세계적인 스타 선수 데이터 정의 ---
+        const CHARACTERS = [
+            { id: 0, name: "리오 메시", enName: "L. Messi", color: "#22d3ee", speed: 7.2, jumpForce: 13.8, radius: 33, kickPower: 1.3, desc: "민첩한 방향 전환과 정확한 조준, 축구 역사상 최고의 존재", hairColor: "#543d2b", hairType: "neat", jerseyColor: "#0369a1", jerseyStyle: "striped", pantsColor: "#0284c7", skinColor: "#fed7aa", number: "10", hasBeard: true },
+            { id: 1, name: "C. 호날두", enName: "C. Ronaldo", color: "#f43f5e", speed: 7.6, jumpForce: 18.2, radius: 38, kickPower: 1.45, desc: "경이로운 공중 경합 점프력과 극강의 피지컬을 지닌 골잡이", hairColor: "#1e1b4b", hairType: "spiky", jerseyColor: "#dc2626", jerseyStyle: "solid", pantsColor: "#1e293b", skinColor: "#ffedd5", number: "7", hasBeard: false },
+            { id: 2, name: "손흥민", enName: "H. M. Son", color: "#ffffff", speed: 8.4, jumpForce: 14.5, radius: 35, kickPower: 1.35, desc: "폭발적인 주력 레이스와 양발을 가리지 않는 전천후 감아차기 슈터", hairColor: "#0f172a", hairType: "neat", jerseyColor: "#f8fafc", jerseyStyle: "solid", pantsColor: "#1e1b4b", skinColor: "#ffeedd", number: "7", hasBeard: false },
+            { id: 3, name: "E. 홀란드", enName: "E. Haaland", color: "#eab308", speed: 7.0, jumpForce: 14.8, radius: 44, kickPower: 1.55, desc: "골문 앞에서 무자비한 괴력과 엄청난 피지컬을 뿜어내는 스트라이커", hairColor: "#fef08a", hairType: "long_blonde", jerseyColor: "#38bdf8", jerseyStyle: "solid", pantsColor: "#ffffff", skinColor: "#ffeedd", number: "9", hasBeard: false },
+            { id: 4, name: "K. 음바페", enName: "K. Mbappé", color: "#a855f7", speed: 8.8, jumpForce: 15.0, radius: 35, kickPower: 1.25, desc: "지상 최속의 순간 스피드로 상대 수비를 완전히 찢어버리는 스피드 킹", hairColor: "#27272a", hairType: "short", jerseyColor: "#1e3a8a", jerseyStyle: "solid", pantsColor: "#ffffff", skinColor: "#7c2d12", number: "10", hasBeard: false },
+            { id: 5, name: "네이마르", enName: "Neymar Jr.", color: "#10b981", speed: 7.8, jumpForce: 15.5, radius: 34, kickPower: 1.2, desc: "천재적인 기교를 부리는 드립블과 공중 트래핑이 강점인 크랙", hairColor: "#ca8a04", hairType: "spiky", jerseyColor: "#facc15", jerseyStyle: "solid", pantsColor: "#1d4ed8", skinColor: "#f59e0b", number: "10", hasBeard: true },
+            { id: 6, name: "K. 더 브라위너", enName: "K. De Bruyne", color: "#06b6d4", speed: 6.8, jumpForce: 14.0, radius: 36, kickPower: 1.4, desc: "경기를 설계하는 완벽한 킥 기술과 궤적의 예술가", hairColor: "#fbbf24", hairType: "neat", jerseyColor: "#0ea5e9", jerseyStyle: "solid", pantsColor: "#ffffff", skinColor: "#fecaca", number: "17", hasBeard: false },
+            { id: 7, name: "M. 살라", enName: "M. Salah", color: "#ea580c", speed: 8.2, jumpForce: 15.0, radius: 35, kickPower: 1.3, desc: "우측 터치라인을 완전 지배하는 이집트 제왕 파라오", hairColor: "#1c1917", hairType: "curly", jerseyColor: "#b91c1c", jerseyStyle: "solid", pantsColor: "#ffffff", skinColor: "#d97706", number: "11", hasBeard: true }
+        ];
+
+        const CELEBRATIONS = [
+            { id: 'siuu_fail', name: "호우! 실패", desc: "도약 회전 후 멋지게 착지하려다 엉덩이로 쿵 넘어지는 몸개그" },
+            { id: 'worm', name: "지렁이 댄스", desc: "바닥에 엎드려 지렁이처럼 온몸을 흐느적거리며 앞으로 기어가는 댄스" },
+            { id: 'wiggle', name: "미역 댄스", desc: "뼈가 없는 미역처럼 사정없이 온몸을 흔들어 재끼는 킹받는 댄스" },
+            { id: 'headspin', name: "헤드스핀", desc: "머리를 땅에 박고 다리를 하늘 위에서 팽이처럼 미친 듯이 회전하는 댄스" },
+            { id: 'heart_bomb', name: "하트 폭탄", desc: "양손 가득 하트를 날리자 머리 위에서 폭죽처럼 핑크 하트들이 뿜뿜 터집니다" }
+        ];
+
+        // --- 플레이어 기본 설정 변수 ---
+        let selectedCharP1 = 0; 
+        let selectedCharP2 = 1; 
+        let selectedCelebP1 = 'siuu_fail'; 
+        let selectedCelebP2 = 'worm';      
+        let selectingPlayer = 1; 
+        let gameMode = '1p'; // '1p', '2p', 'online'
+
+        // --- 온라인 멀티플레이 상태 제어 변수 ---
+        let roomCode = "";
+        let isHost = false; 
+        let isOnlineActive = false;
+        let onlineUnsubscribe = null;
+
+        // --- 사운드 효과 (Web Audio API 사용) ---
+        const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+        
+        function playSound(type) {
+            try {
+                if (audioCtx.state === 'suspended') {
+                    audioCtx.resume();
+                }
+                
+                const osc = audioCtx.createOscillator();
+                const gain = audioCtx.createGain();
+                osc.connect(gain);
+                gain.connect(audioCtx.destination);
+                
+                const now = audioCtx.currentTime;
+
+                if (type === 'kick') {
+                    osc.type = 'triangle';
+                    osc.frequency.setValueAtTime(120, now);
+                    osc.frequency.exponentialRampToValueAtTime(40, now + 0.15);
+                    gain.gain.setValueAtTime(0.3, now);
+                    gain.gain.exponentialRampToValueAtTime(0.01, now + 0.15);
+                    osc.start(now);
+                    osc.stop(now + 0.15);
+                } else if (type === 'bounce') {
+                    osc.type = 'sine';
+                    osc.frequency.setValueAtTime(80, now);
+                    osc.frequency.exponentialRampToValueAtTime(30, now + 0.1);
+                    gain.gain.setValueAtTime(0.15, now);
+                    gain.gain.exponentialRampToValueAtTime(0.01, now + 0.1);
+                    osc.start(now);
+                    osc.stop(now + 0.12);
+                } else if (type === 'goal') {
+                    osc.type = 'sawtooth';
+                    osc.frequency.setValueAtTime(220, now);
+                    osc.frequency.exponentialRampToValueAtTime(880, now + 0.4);
+                    gain.gain.setValueAtTime(0.2, now);
+                    gain.gain.exponentialRampToValueAtTime(0.01, now + 0.5);
+                    
+                    const subOsc = audioCtx.createOscillator();
+                    const subGain = audioCtx.createGain();
+                    subOsc.connect(subGain);
+                    subGain.connect(audioCtx.destination);
+                    subOsc.type = 'sine';
+                    subOsc.frequency.setValueAtTime(275, now);
+                    subOsc.frequency.exponentialRampToValueAtTime(1100, now + 0.45);
+                    subGain.gain.setValueAtTime(0.15, now);
+                    subGain.gain.exponentialRampToValueAtTime(0.01, now + 0.45);
+
+                    osc.start(now);
+                    osc.stop(now + 0.5);
+                    subOsc.start(now);
+                    subOsc.stop(now + 0.45);
+                } else if (type === 'whistle') {
+                    osc.type = 'sine';
+                    osc.frequency.setValueAtTime(1000, now);
+                    osc.frequency.setValueAtTime(1050, now + 0.1);
+                    osc.frequency.setValueAtTime(1000, now + 0.2);
+                    gain.gain.setValueAtTime(0.2, now);
+                    gain.gain.exponentialRampToValueAtTime(0.01, now + 0.4);
+                    osc.start(now);
+                    osc.stop(now + 0.4);
+                }
+            } catch (e) {
+                console.log("Audio play error: ", e);
+            }
+        }
+
+        // --- 캔버스 설정 ---
+        const canvas = document.getElementById('game-canvas');
+        const ctx = canvas.getContext('2d');
+        
+        const GAME_WIDTH = 1200;
+        const GAME_HEIGHT = 675;
+
+        function resizeCanvas() {
+            canvas.width = GAME_WIDTH;
+            canvas.height = GAME_HEIGHT;
+        }
+        window.addEventListener('resize', resizeCanvas);
+        resizeCanvas();
+
+        // --- 게임 설정 및 상태 ---
+        let gameActive = false;
+        let isPaused = false;
+        let scoreBlue = 0;
+        let scoreRed = 0;
+        let gameTimeLeft = 120; 
+        let timerInterval = null;
+        let countdownActive = false;
+        let difficulty = 'normal'; 
+
+        const AI_CONFIGS = {
+            easy: { speedFactor: 0.65, reaction: 0.12, predictOffset: 12 },
+            normal: { speedFactor: 0.88, reaction: 0.22, predictOffset: 6 },
+            hard: { speedFactor: 1.15, reaction: 0.40, predictOffset: 2 }
+        };
+
+        const GRAVITY = 0.6;
+        const FRICTION_X = 0.985;
+        const BOUNCE = 0.75;
+
+        const GROUND_Y = 580;
+        const GOAL_WIDTH = 100;
+        const GOAL_HEIGHT = 220;
+        const GOAL_Y = GROUND_Y - GOAL_HEIGHT;
+
+        // --- 캐릭터 & 공 객체 생성 ---
+        class Player {
+            constructor(x, y, charConfig, isAI) {
+                this.startX = x;
+                this.startY = y;
+                this.isAI = isAI;
+                this.applyConfig(charConfig);
+                this.reset();
+                this.pulseTimer = 0;
+                
+                this.isCelebrating = false;
+                this.celebrationTimer = 0;
+                this.celebrationType = 'siuu_fail';
+                this.isSad = false;
+                this.sadTimer = 0;
+            }
+
+            applyConfig(config) {
+                this.charId = config.id;
+                this.name = config.name;
+                this.enName = config.enName;
+                this.color = config.color;
+                this.speed = config.speed;
+                this.jumpForce = config.jumpForce;
+                this.radius = config.radius;
+                this.kickPower = config.kickPower;
+                
+                this.hairColor = config.hairColor || "#000000";
+                this.hairType = config.hairType || "neat";
+                this.jerseyColor = config.jerseyColor || "#ffffff";
+                this.jerseyStyle = config.jerseyStyle || "solid";
+                this.pantsColor = config.pantsColor || "#000000";
+                this.skinColor = config.skinColor || "#ffdbac";
+                this.number = config.number || "10";
+                this.hasBeard = config.hasBeard || false;
+            }
+
+            reset() {
+                this.x = this.startX;
+                this.y = this.startY;
+                this.vx = 0;
+                this.vy = 0;
+                this.isGrounded = false;
+                this.facingRight = !this.isAI;
+                this.isCelebrating = false;
+                this.celebrationTimer = 0;
+                this.isSad = false;
+                this.sadTimer = 0;
+            }
+
+            startCelebration(type) {
+                this.isCelebrating = true;
+                this.celebrationTimer = 0;
+                this.celebrationType = type || 'siuu_fail';
+                this.isSad = false;
+                this.vx = 0;
+                this.vy = 0;
+            }
+
+            startSad() {
+                this.isSad = true;
+                this.sadTimer = 0;
+                this.isCelebrating = false;
+                this.vx = 0;
+                this.vy = 0;
+            }
+
+            update() {
+                if (this.isCelebrating) {
+                    this.celebrationTimer++;
+                    if (this.celebrationType !== 'worm') {
+                        let targetX = GAME_WIDTH / 2 + (this.startX < GAME_WIDTH / 2 ? -150 : 150);
+                        this.x += (targetX - this.x) * 0.08;
+                    } else {
+                        this.x += (this.startX < GAME_WIDTH / 2 ? 1.8 : -1.8);
+                    }
+                    this.y = GROUND_Y - this.radius;
+                    this.pulseTimer += 0.05;
+                    return;
+                }
+
+                if (this.isSad) {
+                    this.sadTimer++;
+                    this.vx *= 0.5;
+                    if (!this.isGrounded) this.vy += GRAVITY;
+                    this.x += this.vx;
+                    this.y += this.vy;
+                    if (this.y + this.radius >= GROUND_Y) {
+                        this.y = GROUND_Y - this.radius;
+                        this.vy = 0;
+                        this.isGrounded = true;
+                    }
+                    this.pulseTimer += 0.05;
+                    return;
+                }
+
+                if (!this.isGrounded) {
+                    this.vy += GRAVITY;
+                }
+
+                this.x += this.vx;
+                this.y += this.vy;
+                this.vx *= 0.85;
+
+                if (this.y + this.radius >= GROUND_Y) {
+                    this.y = GROUND_Y - this.radius;
+                    this.vy = 0;
+                    this.isGrounded = true;
+                } else {
+                    this.isGrounded = false;
+                }
+
+                if (this.x - this.radius < 0) {
+                    this.x = this.radius;
+                    this.vx = 0;
+                }
+                if (this.x + this.radius > GAME_WIDTH) {
+                    this.x = GAME_WIDTH - this.radius;
+                    this.vx = 0;
+                }
+
+                this.handleGoalPostCollision();
+                this.pulseTimer += 0.05;
+            }
+
+            handleGoalPostCollision() {
+                if (this.x - this.radius <= GOAL_WIDTH && this.y + this.radius >= GOAL_Y && this.y - this.radius <= GOAL_Y + 15) {
+                    if (this.vy > 0 && this.y < GOAL_Y) {
+                        this.y = GOAL_Y - this.radius;
+                        this.vy = 0;
+                        this.isGrounded = true;
+                    }
+                }
+                if (this.x + this.radius >= GAME_WIDTH - GOAL_WIDTH && this.y + this.radius >= GOAL_Y && this.y - this.radius <= GOAL_Y + 15) {
+                    if (this.vy > 0 && this.y < GOAL_Y) {
+                        this.y = GOAL_Y - this.radius;
+                        this.vy = 0;
+                        this.isGrounded = true;
+                    }
+                }
+            }
+
+            draw() {
+                ctx.save();
+                
+                let drawX = this.x;
+                let drawY = this.y;
+                let scaleX = this.facingRight ? 1 : -1;
+                let angle = 0;
+                
+                let armsUp = false;
+                let isSiuuLand = false;
+                let isSiuuCrash = false; 
+                let isWorm = false; 
+                let isWiggle = false; 
+                let isHeadspin = false; 
+                let showHearts = false; 
+
+                if (this.isCelebrating) {
+                    const t = this.celebrationTimer;
+                    this.facingRight = (this.startX < GAME_WIDTH / 2); 
+                    scaleX = this.facingRight ? 1 : -1;
+
+                    if (this.celebrationType === 'siuu_fail') {
+                        if (t > 10 && t < 40) { 
+                            let progress = (t - 10) / 30;
+                            drawY -= Math.sin(progress * Math.PI) * 160;
+                            angle = progress * Math.PI * 2 * (this.facingRight ? -1 : 1);
+                        } else if (t >= 40 && t < 55) { 
+                            isSiuuLand = true;
+                        } else if (t >= 55) { 
+                            isSiuuCrash = true;
+                            drawY += this.radius * 0.4;
+                            angle = this.facingRight ? -1.1 : 1.1; 
+                        }
+                    } else if (this.celebrationType === 'worm') {
+                        isWorm = true;
+                        angle = this.facingRight ? Math.PI/2 : -Math.PI/2;
+                        drawY += this.radius * 0.5;
+                    } else if (this.celebrationType === 'wiggle') {
+                        isWiggle = true;
+                    } else if (this.celebrationType === 'headspin') {
+                        isHeadspin = true;
+                        angle = (t * 0.2) % (Math.PI * 2);
+                        drawY -= this.radius * 0.15; 
+                    } else if (this.celebrationType === 'heart_bomb') {
+                        showHearts = true;
+                    }
+                }
+
+                ctx.translate(drawX, drawY);
+                ctx.rotate(angle);
+                ctx.scale(scaleX, 1);
+
+                const r = this.radius;
+
+                let walkCycle = 0;
+                let armCycle = 0;
+                
+                if (Math.abs(this.vx) > 0.5 && !this.isCelebrating && !this.isSad) {
+                    walkCycle = Math.sin(Date.now() * 0.015) * 15;
+                    armCycle = Math.cos(Date.now() * 0.015) * 15;
+                }
+                
+                if (!this.isGrounded && !this.isCelebrating && !this.isSad) {
+                    walkCycle = 18;
+                    armCycle = -10;
+                }
+
+                let wiggleXOffset = 0;
+                let wiggleAngle = 0;
+                if (isWiggle) {
+                    wiggleXOffset = Math.sin(this.celebrationTimer * 0.25) * 18;
+                    wiggleAngle = Math.cos(this.celebrationTimer * 0.25) * 0.45;
+                }
+
+                let wormWaveY = 0;
+                if (isWorm) {
+                    wormWaveY = Math.sin(this.celebrationTimer * 0.3) * 10;
+                }
+
+                ctx.fillStyle = 'rgba(0, 0, 0, 0.4)';
+                ctx.beginPath();
+                if (isWorm) {
+                    ctx.ellipse(0, r * 0.4, r * 1.5, r * 0.2, 0, 0, Math.PI * 2);
+                } else if (isHeadspin) {
+                    ctx.ellipse(0, r * 0.9, r * 0.5, r * 0.15, 0, 0, Math.PI * 2);
+                } else {
+                    ctx.ellipse(0, r * 1.05, r * 0.8, r * 0.15, 0, 0, Math.PI * 2);
+                }
+                ctx.fill();
+
+                ctx.shadowBlur = 10;
+                ctx.shadowColor = this.color;
+
+                const drawLimb = (startX, startY, endX, endY, thickness, color) => {
+                    ctx.strokeStyle = color;
+                    ctx.lineWidth = thickness;
+                    ctx.lineCap = 'round';
+                    ctx.beginPath();
+                    ctx.moveTo(startX, startY);
+                    ctx.lineTo(endX, endY);
+                    ctx.stroke();
+                };
+
+                let headAngleOffset = 0;
+                if (this.isSad) {
+                    headAngleOffset = 0.25; 
+                }
+
+                // 1. 뒷쪽 팔 그리기
+                ctx.save();
+                if (isWiggle) {
+                    ctx.translate(wiggleXOffset, 0);
+                    ctx.rotate(wiggleAngle);
+                }
+                if (isWorm) {
+                    drawLimb(-r*0.1, -r*0.2, -r*0.5, -r*0.3 + wormWaveY * 0.4, r*0.14, this.jerseyColor);
+                } else if (isHeadspin) {
+                    drawLimb(-r*0.1, -r*0.2, -r*0.4, r*0.4, r*0.15, this.jerseyColor);
+                    drawLimb(-r*0.4, r*0.4, -r*0.5, r*0.6, r*0.12, this.skinColor);
+                } else if (isSiuuCrash) {
+                    drawLimb(-r*0.1, -r*0.2, -r*0.5, r*0.5, r*0.15, this.jerseyColor);
+                } else if (armsUp) {
+                    drawLimb(-r*0.1, -r*0.2, -r*0.3, -r*1.0, r*0.15, this.jerseyColor);
+                } else {
+                    drawLimb(-r*0.1, -r*0.2, -r*0.3 + armCycle*0.5, r*0.1, r*0.15, this.jerseyColor);
+                    drawLimb(-r*0.3 + armCycle*0.5, r*0.1, -r*0.4 + armCycle*0.8, r*0.35, r*0.12, this.skinColor);
+                }
+                ctx.restore();
+
+                // 2. 뒷쪽 다리 그리기
+                ctx.save();
+                if (isWiggle) {
+                    ctx.translate(wiggleXOffset * 0.3, 0);
+                }
+                let backLegX = -r * 0.15 + (this.isGrounded ? walkCycle * 0.4 : -r * 0.3);
+                let backKneeX = -r * 0.2 + (this.isGrounded ? walkCycle * 0.2 : -r * 0.1);
+                
+                if (isSiuuLand || isSiuuCrash) {
+                    backLegX = -r * 0.6; backKneeX = -r * 0.4; 
+                } else if (isWorm) {
+                    backLegX = -r * 1.0; backKneeX = -r * 0.7 + wormWaveY;
+                } else if (isHeadspin) {
+                    backLegX = -r * 0.8; backKneeX = -r * 0.4;
+                } else if (this.isSad) {
+                    backLegX = -r * 0.1; backKneeX = -r * 0.1; 
+                }
+
+                drawLimb(-r*0.15, r*0.2, backKneeX, r*0.55, r*0.22, this.pantsColor);
+                drawLimb(backKneeX, r*0.55, backLegX, r*0.9, r*0.15, '#e2e8f0');
+                
+                ctx.fillStyle = this.color;
+                ctx.shadowBlur = 0;
+                ctx.beginPath();
+                ctx.ellipse(backLegX + r*0.05, r*0.95, r*0.18, r*0.1, 0, 0, Math.PI*2);
+                ctx.fill();
+                ctx.restore();
+
+                // 3. 몸통
+                ctx.save();
+                if (isWiggle) {
+                    ctx.translate(wiggleXOffset, 0);
+                    ctx.rotate(wiggleAngle);
+                }
+                ctx.shadowBlur = 12;
+                ctx.shadowColor = this.color;
+                
+                ctx.fillStyle = this.jerseyColor;
+                ctx.beginPath();
+                ctx.moveTo(-r * 0.5, -r * 0.4);
+                ctx.lineTo(r * 0.4, -r * 0.4);
+                ctx.lineTo(r * 0.35, r * 0.35);
+                ctx.lineTo(-r * 0.45, r * 0.35);
+                ctx.closePath();
+                ctx.fill();
+
+                if (this.jerseyStyle === 'striped') {
+                    ctx.fillStyle = '#ffffff';
+                    ctx.beginPath();
+                    ctx.moveTo(-r * 0.25, -r * 0.4);
+                    ctx.lineTo(-r * 0.1, -r * 0.4);
+                    ctx.lineTo(-r * 0.15, r * 0.35);
+                    ctx.lineTo(-r * 0.3, r * 0.35);
+                    ctx.fill();
+                    
+                    ctx.beginPath();
+                    ctx.moveTo(r * 0.1, -r * 0.4);
+                    ctx.lineTo(r * 0.25, -r * 0.4);
+                    ctx.lineTo(r * 0.2, r * 0.35);
+                    ctx.lineTo(r * 0.05, r * 0.35);
+                    ctx.fill();
+                }
+
+                ctx.shadowBlur = 0;
+                ctx.fillStyle = '#fbbf24';
+                ctx.beginPath();
+                ctx.arc(r*0.18, -r*0.15, r*0.08, 0, Math.PI*2);
+                ctx.fill();
+
+                ctx.fillStyle = (this.jerseyColor === '#f8fafc' || this.jerseyColor === '#ffffff' || this.jerseyStyle === 'striped') ? '#000000' : '#ffffff';
+                ctx.font = `bold ${Math.round(r * 0.4)}px sans-serif`;
+                ctx.textAlign = 'center';
+                ctx.textBaseline = 'middle';
+                ctx.fillText(this.number, -r * 0.1, -r * 0.05);
+                ctx.restore();
+
+                // 4. 목 및 머리
+                ctx.save();
+                if (isWiggle) {
+                    ctx.translate(wiggleXOffset * 1.3, 0); 
+                    ctx.rotate(wiggleAngle * 1.5);
+                }
+                ctx.translate(0, -r * 0.6);
+                ctx.rotate(headAngleOffset); 
+
+                ctx.fillStyle = this.skinColor;
+                ctx.fillRect(-r * 0.15, 0, r * 0.3, r * 0.15); 
+
+                ctx.beginPath();
+                ctx.arc(0, -r * 0.15, r * 0.38, 0, Math.PI * 2);
+                ctx.fill();
+
+                ctx.fillStyle = '#ffffff';
+                ctx.beginPath();
+                if (isWiggle) {
+                    ctx.arc(r * 0.15, -r * 0.2, r * 0.13, 0, Math.PI * 2);
+                    ctx.fill();
+                    ctx.fillStyle = '#ea580c'; 
+                    ctx.beginPath();
+                    ctx.arc(r * 0.18, -r * 0.2, r * 0.06, 0, Math.PI * 2);
+                } else if (isWorm) {
+                    ctx.strokeStyle = '#1e293b';
+                    ctx.lineWidth = 3;
+                    ctx.arc(r * 0.15, -r * 0.15, r * 0.08, 0, Math.PI, true);
+                    ctx.stroke();
+                } else if (isSiuuCrash) {
+                    ctx.strokeStyle = '#000000';
+                    ctx.lineWidth = 2.5;
+                    ctx.arc(r * 0.15, -r * 0.2, 8, 0, Math.PI * 2);
+                    ctx.stroke();
+                    ctx.beginPath();
+                    ctx.arc(r * 0.15, -r * 0.2, 4, 0, Math.PI * 2);
+                    ctx.stroke();
+                } else {
+                    ctx.arc(r * 0.15, -r * 0.2, r * 0.09, 0, Math.PI * 2);
+                    ctx.fill();
+                    ctx.fillStyle = '#0f172a';
+                    ctx.beginPath();
+                    ctx.arc(r * 0.18, -r * 0.2, r * 0.04, 0, Math.PI * 2);
+                }
+                ctx.fill();
+
+                if (this.isSad) {
+                    ctx.fillStyle = '#60a5fa';
+                    ctx.beginPath();
+                    ctx.arc(r * 0.18, -r * 0.1, 4, 0, Math.PI * 2);
+                    ctx.fill();
+                }
+
+                ctx.strokeStyle = this.hairColor;
+                ctx.lineWidth = r * 0.05;
+                ctx.beginPath();
+                ctx.moveTo(r * 0.05, -r * 0.32);
+                ctx.lineTo(r * 0.25, -r * 0.28);
+                ctx.stroke();
+
+                ctx.strokeStyle = '#994444';
+                ctx.lineWidth = r * 0.03;
+                ctx.beginPath();
+                if (isWiggle) {
+                    ctx.arc(r * 0.15, -r * 0.02, r * 0.09, 0, Math.PI * 2);
+                } else if (isWorm) {
+                    ctx.arc(r * 0.15, -r * 0.05, r * 0.1, 0, Math.PI); 
+                } else if (isSiuuCrash) {
+                    ctx.moveTo(r * 0.05, -r * 0.02);
+                    ctx.lineTo(r * 0.25, -r * 0.08); 
+                } else if (this.isCelebrating) {
+                    ctx.arc(r * 0.15, -r * 0.05, r * 0.07, 0, Math.PI); 
+                } else if (this.isSad) {
+                    ctx.arc(r * 0.15, 0.0, r * 0.06, Math.PI, 0); 
+                } else {
+                    ctx.arc(r * 0.15, -r * 0.05, r * 0.08, 0, Math.PI * 0.8);
+                }
+                ctx.stroke();
+
+                if (this.hasBeard) {
+                    ctx.fillStyle = '#3f2c1e';
+                    ctx.beginPath();
+                    ctx.arc(r * 0.12, -r * 0.02, r * 0.2, 0, Math.PI);
+                    ctx.fill();
+                }
+
+                ctx.fillStyle = this.hairColor;
+                if (this.hairType === 'spiky') {
+                    ctx.beginPath();
+                    ctx.moveTo(-r * 0.4, -r * 0.25);
+                    ctx.lineTo(-r * 0.25, -r * 0.65);
+                    ctx.lineTo(-r * 0.05, -r * 0.45);
+                    ctx.lineTo(r * 0.15, -r * 0.7);
+                    ctx.lineTo(r * 0.32, -r * 0.35);
+                    ctx.lineTo(r * 0.38, -r * 0.15);
+                    ctx.lineTo(-r * 0.38, -r * 0.15);
+                    ctx.closePath();
+                    ctx.fill();
+                } else if (this.hairType === 'curly') {
+                    for (let i = -3; i <= 3; i++) {
+                        ctx.beginPath();
+                        ctx.arc(i * (r * 0.12), -r * 0.45, r * 0.22, 0, Math.PI * 2);
+                        ctx.fill();
+                    }
+                    ctx.beginPath();
+                    ctx.arc(-r * 0.35, -r * 0.25, r * 0.18, 0, Math.PI * 2);
+                    ctx.arc(r * 0.35, -r * 0.25, r * 0.18, 0, Math.PI * 2);
+                    ctx.fill();
+                } else if (this.hairType === 'long_blonde') {
+                    ctx.beginPath();
+                    ctx.arc(0, -r * 0.3, r * 0.42, Math.PI, 0);
+                    ctx.fill();
+                    ctx.beginPath();
+                    ctx.arc(-r * 0.45, -r * 0.15, r * 0.22, 0, Math.PI * 2);
+                    ctx.fill();
+                } else {
+                    ctx.beginPath();
+                    ctx.arc(0, -r * 0.3, r * 0.4, Math.PI*0.9, 0);
+                    ctx.lineTo(r * 0.4, -r * 0.15);
+                    ctx.lineTo(-r * 0.4, -r * 0.15);
+                    ctx.fill();
+                }
+                ctx.restore(); 
+
+                // 5. 앞쪽 다리 그리기
+                ctx.save();
+                if (isWiggle) {
+                    ctx.translate(-wiggleXOffset * 0.3, 0);
+                }
+                let frontLegX = r * 0.15 - (this.isGrounded ? walkCycle * 0.4 : -r * 0.3);
+                let frontKneeX = r * 0.2 - (this.isGrounded ? walkCycle * 0.2 : -r * 0.1);
+                
+                if (isSiuuLand || isSiuuCrash) {
+                    frontLegX = r * 0.6; frontKneeX = r * 0.4; 
+                } else if (isWorm) {
+                    frontLegX = -r * 0.5; frontKneeX = -r * 0.3 + wormWaveY;
+                } else if (isHeadspin) {
+                    frontLegX = r * 0.8; frontKneeX = r * 0.4;
+                } else if (this.isSad) {
+                    frontLegX = r * 0.1; frontKneeX = r * 0.1;
+                }
+
+                drawLimb(r*0.1, r*0.2, frontKneeX, r*0.55, r*0.24, this.pantsColor);
+                drawLimb(frontKneeX, r*0.55, frontLegX, r*0.9, r*0.16, '#ffffff');
+                
+                ctx.fillStyle = this.color;
+                ctx.beginPath();
+                ctx.ellipse(frontLegX + r*0.05, r*0.95, r*0.18, r*0.1, 0, 0, Math.PI*2);
+                ctx.fill();
+                ctx.strokeStyle = '#ffffff';
+                ctx.lineWidth = 2;
+                ctx.beginPath();
+                ctx.moveTo(frontLegX - r*0.05, r*0.96);
+                ctx.lineTo(frontLegX + r*0.12, r*0.92);
+                ctx.stroke();
+                ctx.restore();
+
+                // 6. 앞쪽 팔 그리기
+                ctx.save();
+                if (isWiggle) {
+                    ctx.translate(wiggleXOffset, 0);
+                    ctx.rotate(wiggleAngle);
+                }
+                if (isWorm) {
+                    drawLimb(r*0.1, -r*0.2, r*0.4, r*0.1 - wormWaveY * 0.4, r*0.16, this.jerseyColor);
+                } else if (isHeadspin) {
+                    drawLimb(r*0.1, -r*0.2, r*0.4, r*0.4, r*0.16, this.jerseyColor);
+                    drawLimb(r*0.4, r*0.4, r*0.5, r*0.6, r*0.12, this.skinColor);
+                } else if (isSiuuCrash) {
+                    drawLimb(r*0.1, -r*0.2, r*0.3, r*0.5, r*0.16, this.jerseyColor);
+                } else if (showHearts) {
+                    drawLimb(r*0.1, -r*0.2, r*0.4, r*0.0, r*0.16, this.jerseyColor);
+                    drawLimb(r*0.4, r*0.0, r*0.55, -r*0.1, r*0.12, this.skinColor);
+                } else {
+                    drawLimb(r*0.1, -r*0.2, r*0.2 - armCycle*0.5, r*0.1, r*0.16, this.jerseyColor);
+                    drawLimb(r*0.2 - armCycle*0.5, r*0.1, r*0.3 - armCycle*0.8, r*0.35, r*0.12, this.skinColor);
+                    ctx.fillStyle = this.skinColor;
+                    ctx.beginPath(); ctx.arc(r*0.3 - armCycle*0.8, r*0.35, r*0.1, 0, Math.PI*2); ctx.fill();
+                }
+                ctx.restore();
+
+                // 7. 하트 폭탄 세레머니 파티클
+                if (showHearts) {
+                    ctx.save();
+                    ctx.scale(scaleX, 1); 
+                    ctx.shadowBlur = 15;
+                    
+                    const heartCount = 6;
+                    for (let i = 0; i < heartCount; i++) {
+                        ctx.fillStyle = i % 2 === 0 ? '#ff2e93' : '#a855f7';
+                        ctx.shadowColor = ctx.fillStyle;
+                        
+                        let seed = (this.celebrationTimer * 0.04) + i * (Math.PI * 2 / heartCount);
+                        let hx = Math.sin(seed) * (r * 0.8 + (this.celebrationTimer % 25) * 2.5);
+                        let hy = -r * 1.5 - Math.cos(seed) * (r * 0.4 + (this.celebrationTimer % 25) * 2.5);
+                        let hSize = r * 0.25;
+
+                        ctx.beginPath();
+                        ctx.moveTo(hx, hy + hSize * 0.3);
+                        ctx.bezierCurveTo(hx - hSize, hy - hSize, hx - hSize * 1.5, hy + hSize * 0.5, hx, hy + hSize * 1.5);
+                        ctx.bezierCurveTo(hx + hSize * 1.5, hy + hSize * 0.5, hx + hSize, hy - hSize, hx, hy + hSize * 0.3);
+                        ctx.fill();
+                    }
+                    ctx.restore();
+                }
+
+                // 8. 패배자 전용 비구름 효과
+                if (this.isSad && this.sadTimer % 30 < 20) {
+                    ctx.save();
+                    ctx.scale(scaleX, 1); 
+                    
+                    ctx.fillStyle = '#475569';
+                    ctx.shadowBlur = 8;
+                    ctx.shadowColor = '#1e293b';
+                    
+                    let cx = 0;
+                    let cy = -r * 1.6;
+                    ctx.beginPath();
+                    ctx.arc(cx - r*0.3, cy, r*0.25, 0, Math.PI * 2);
+                    ctx.arc(cx, cy - r*0.15, r*0.35, 0, Math.PI * 2);
+                    ctx.arc(cx + r*0.3, cy, r*0.25, 0, Math.PI * 2);
+                    ctx.fill();
+
+                    ctx.strokeStyle = '#60a5fa';
+                    ctx.lineWidth = 2.5;
+                    for (let i = 0; i < 3; i++) {
+                        let rx = cx + (i - 1) * r * 0.25;
+                        let ry = cy + r * 0.3 + (this.sadTimer % 15) * 1.8;
+                        ctx.beginPath();
+                        ctx.moveTo(rx, ry);
+                        ctx.lineTo(rx - 3, ry + 12);
+                        ctx.stroke();
+                    }
+                    ctx.restore();
+                }
+
+                ctx.restore();
+            }
+        }
+
+        class Ball {
+            constructor(x, y) {
+                this.startX = x;
+                this.startY = y;
+                this.x = x;
+                this.y = y;
+                this.vx = 0;
+                this.vy = 0;
+                this.radius = 22;
+                this.rotation = 0;
+            }
+
+            reset() {
+                this.x = this.startX;
+                this.y = this.startY;
+                this.vx = (Math.random() - 0.5) * 4;
+                this.vy = -3;
+                this.rotation = 0;
+            }
+
+            update() {
+                this.vy += GRAVITY * 0.8;
+                this.vx *= FRICTION_X;
+
+                this.x += this.vx;
+                this.y += this.vy;
+
+                this.rotation += this.vx * 0.05;
+
+                // 바닥 충돌 처리
+                if (this.y + this.radius >= GROUND_Y) {
+                    this.y = GROUND_Y - this.radius;
+                    this.vy = -this.vy * BOUNCE;
+                    this.vx *= 0.95;
+                    if (Math.abs(this.vy) > 1.5) playSound('bounce');
+                }
+
+                // 천장 충돌 처리
+                if (this.y - this.radius <= 0) {
+                    this.y = this.radius;
+                    this.vy = -this.vy * BOUNCE;
+                    playSound('bounce');
+                }
+
+                // 양쪽 벽 충돌 처리 (골대 밖 영역만)
+                if (this.x - this.radius <= 0) {
+                    if (this.y < GOAL_Y) {
+                        this.x = this.radius;
+                        this.vx = -this.vx * BOUNCE;
+                        playSound('bounce');
+                    }
+                }
+                if (this.x + this.radius >= GAME_WIDTH) {
+                    if (this.y < GOAL_Y) {
+                        this.x = GAME_WIDTH - this.radius;
+                        this.vx = -this.vx * BOUNCE;
+                        playSound('bounce');
+                    }
+                }
+
+                this.handleGoalPostCollisions();
+            }
+
+            handleGoalPostCollisions() {
+                let distL = Math.hypot(this.x - GOAL_WIDTH, this.y - GOAL_Y);
+                if (distL < this.radius) {
+                    let angle = Math.atan2(this.y - GOAL_Y, this.x - GOAL_WIDTH);
+                    this.x = GOAL_WIDTH + Math.cos(angle) * this.radius;
+                    let speed = Math.hypot(this.vx, this.vy) * BOUNCE;
+                    this.vx = Math.cos(angle) * Math.max(speed, 5);
+                    this.vy = Math.sin(angle) * Math.max(speed, 5);
+                    playSound('bounce');
+                }
+
+                let distR = Math.hypot(this.x - (GAME_WIDTH - GOAL_WIDTH), this.y - GOAL_Y);
+                if (distR < this.radius) {
+                    let angle = Math.atan2(this.y - GOAL_Y, this.x - (GAME_WIDTH - GOAL_WIDTH));
+                    this.x = (GAME_WIDTH - GOAL_WIDTH) + Math.cos(angle) * this.radius;
+                    let speed = Math.hypot(this.vx, this.vy) * BOUNCE;
+                    this.vx = Math.cos(angle) * Math.max(speed, 5);
+                    this.vy = Math.sin(angle) * Math.max(speed, 5);
+                    playSound('bounce');
+                }
+            }
+
+            draw() {
+                ctx.save();
+                ctx.translate(this.x, this.y);
+                ctx.rotate(this.rotation);
+
+                ctx.shadowBlur = 15;
+                ctx.shadowColor = '#fbbf24';
+
+                ctx.fillStyle = '#ffffff';
+                ctx.beginPath();
+                ctx.arc(0, 0, this.radius, 0, Math.PI * 2);
+                ctx.fill();
+
+                ctx.shadowBlur = 0;
+                ctx.fillStyle = '#0f172a';
+                ctx.beginPath();
+                ctx.arc(0, 0, this.radius * 0.4, 0, Math.PI * 2);
+                ctx.fill();
+
+                ctx.strokeStyle = '#0f172a';
+                ctx.lineWidth = 2.5;
+                for (let i = 0; i < 5; i++) {
+                    let angle = (i * 2 * Math.PI) / 5;
+                    ctx.beginPath();
+                    ctx.moveTo(Math.cos(angle) * (this.radius * 0.4), Math.sin(angle) * (this.radius * 0.4));
+                    ctx.lineTo(Math.cos(angle) * this.radius, Math.sin(angle) * this.radius);
+                    ctx.stroke();
+                }
+
+                ctx.restore();
+            }
+        }
+
+        // 인스턴스 생성
+        const player = new Player(250, GROUND_Y - 45, CHARACTERS[0], false);
+        const opponent = new Player(950, GROUND_Y - 45, CHARACTERS[1], true);
+        const ball = new Ball(GAME_WIDTH / 2, 200);
+
+        // --- 입력 시스템 ---
+        const keys = {};
+        window.addEventListener('keydown', (e) => {
+            const k = e.key.toLowerCase();
+            keys[k] = true;
+            if ([' ', 'arrowup', 'arrowdown', 'arrowleft', 'arrowright'].includes(k)) {
+                e.preventDefault();
+            }
+        });
+
+        window.addEventListener('keyup', (e) => {
+            const k = e.key.toLowerCase();
+        keys[k] = false;
+        });
+
+        // 모바일 터치 조작 지원
+        const touchBtns = {
+            left: document.getElementById('btn-touch-left'),
+            right: document.getElementById('btn-touch-right'),
+            jump: document.getElementById('btn-touch-jump')
+        };
+
+        let touchLeftActive = false;
+        let touchRightActive = false;
+        let touchJumpActive = false;
+
+        function setupTouchEvents(element, flagSetter) {
+            if (!element) return; // 에러 방지용 가드
+            element.addEventListener('touchstart', (e) => {
+                e.preventDefault();
+                flagSetter(true);
+            });
+            element.addEventListener('touchend', (e) => {
+                e.preventDefault();
+                flagSetter(false);
+            });
+            element.addEventListener('touchcancel', (e) => {
+                e.preventDefault();
+                flagSetter(false);
+            });
+        }
+
+        setupTouchEvents(touchBtns.left, (val) => { touchLeftActive = val; });
+        setupTouchEvents(touchBtns.right, (val) => { touchRightActive = val; });
+        setupTouchEvents(touchBtns.jump, (val) => { touchJumpActive = val; });
+
+        // --- 충돌 엔진 (선수 <-> 공) ---
+        function checkPlayerBallCollision(p) {
+            if (p.isCelebrating || p.isSad) return;
+
+            let dx = ball.x - p.x;
+            let dy = ball.y - p.y;
+            let distance = Math.hypot(dx, dy);
+            let minDist = p.radius + ball.radius;
+
+            if (distance < minDist) {
+                let nx = dx / distance;
+                let ny = dy / distance;
+
+                let overlap = minDist - distance;
+                ball.x += nx * overlap;
+                ball.y += ny * overlap;
+
+                let rvx = ball.vx - p.vx;
+                let rvy = ball.vy - p.vy;
+
+                let velAlongNormal = rvx * nx + rvy * ny;
+
+                if (velAlongNormal < 0) {
+                    let impulseScalar = -(1 + BOUNCE + 0.15) * velAlongNormal * p.kickPower;
+                    
+                    ball.vx += nx * impulseScalar;
+                    ball.vy += ny * impulseScalar * 0.8;
+
+                    if (p.isAI) {
+                        // AI 예외
+                    } else if (p === player && (keys['w'] || touchJumpActive)) {
+                        ball.vy -= 4.0;
+                    } else if (p === opponent && keys['arrowup']) {
+                        ball.vy -= 4.0;
+                    }
+
+                    const maxSpeed = 26;
+                    let ballSpeed = Math.hypot(ball.vx, ball.vy);
+                    if (ballSpeed > maxSpeed) {
+                        ball.vx = (ball.vx / ballSpeed) * maxSpeed;
+                        ball.vy = (ball.vy / ballSpeed) * maxSpeed;
+                    }
+
+                    playSound('kick');
+                    
+                    if (isOnlineActive && isHost) {
+                        sendOnlineGameState();
+                    }
+                }
+            }
+        }
+
+        // --- AI 컨트롤 로직 (1인용 모드) ---
+        function updateAI() {
+            if (!opponent.isAI || opponent.isCelebrating || opponent.isSad) return;
+
+            const aiConfig = AI_CONFIGS[difficulty];
+            const decisionRate = aiConfig.reaction; 
+            
+            let targetX = ball.x;
+
+            if (ball.vy > 0) {
+                targetX += ball.vx * aiConfig.predictOffset;
+            }
+
+            let diffX = targetX - opponent.x;
+
+            const aiSpeed = opponent.speed * aiConfig.speedFactor;
+
+            if (Math.abs(diffX) > 15) {
+                if (diffX > 0) {
+                    opponent.vx += aiSpeed * 0.15;
+                    opponent.facingRight = true;
+                } else {
+                    opponent.vx -= aiSpeed * 0.15;
+                    opponent.facingRight = false;
+                }
+            }
+
+            if (opponent.x < GAME_WIDTH * 0.45 && ball.x > GAME_WIDTH * 0.55) {
+                opponent.vx += aiSpeed * 0.05; 
+            }
+
+            let distToBall = Math.hypot(ball.x - opponent.x, ball.y - opponent.y);
+            if (distToBall < 180 && ball.y < opponent.y - 10 && opponent.isGrounded && Math.random() < decisionRate) {
+                opponent.vy = -opponent.jumpForce;
+                opponent.isGrounded = false;
+            }
+
+            if (opponent.vx > aiSpeed) opponent.vx = aiSpeed;
+            if (opponent.vx < -aiSpeed) opponent.vx = -aiSpeed;
+        }
+
+        // --- 플레이어 컨트롤 로직 ---
+        function handlePlayerControls() {
+            if (player.isCelebrating || player.isSad) return;
+
+            if (isOnlineActive) {
+                if (isHost) {
+                    if (keys['a'] || touchLeftActive) {
+                        player.vx -= player.speed * 0.15;
+                        player.facingRight = false;
+                    }
+                    if (keys['d'] || touchRightActive) {
+                        player.vx += player.speed * 0.15;
+                        player.facingRight = true;
+                    }
+                    if ((keys['w'] || touchJumpActive) && player.isGrounded) {
+                        player.vy = -player.jumpForce;
+                        player.isGrounded = false;
+                    }
+                    const maxSpeed = player.speed;
+                    if (player.vx > maxSpeed) player.vx = maxSpeed;
+                    if (player.vx < -maxSpeed) player.vx = -maxSpeed;
+                } else {
+                    if (keys['a'] || touchLeftActive) {
+                        opponent.vx -= opponent.speed * 0.15;
+                        opponent.facingRight = false;
+                    }
+                    if (keys['d'] || touchRightActive) {
+                        opponent.vx += opponent.speed * 0.15;
+                        opponent.facingRight = true;
+                    }
+                    if ((keys['w'] || touchJumpActive) && opponent.isGrounded) {
+                        opponent.vy = -opponent.jumpForce;
+                        opponent.isGrounded = false;
+                    }
+                    const maxSpeedOpponent = opponent.speed;
+                    if (opponent.vx > maxSpeedOpponent) opponent.vx = maxSpeedOpponent;
+                    if (opponent.vx < -maxSpeedOpponent) opponent.vx = -maxSpeedOpponent;
+                }
+                return;
+            }
+
+            if (keys['a'] || touchLeftActive) {
+                player.vx -= player.speed * 0.15;
+                player.facingRight = false;
+            }
+            if (keys['d'] || touchRightActive) {
+                player.vx += player.speed * 0.15;
+                player.facingRight = true;
+            }
+            if ((keys['w'] || touchJumpActive) && player.isGrounded) {
+                player.vy = -player.jumpForce;
+                player.isGrounded = false;
+            }
+
+            const maxSpeed = player.speed;
+            if (player.vx > maxSpeed) player.vx = maxSpeed;
+            if (player.vx < -maxSpeed) player.vx = -maxSpeed;
+
+            if (!opponent.isAI && !opponent.isCelebrating && !opponent.isSad) {
+                if (keys['arrowleft']) {
+                    opponent.vx -= opponent.speed * 0.15;
+                    opponent.facingRight = false;
+                }
+                if (keys['arrowright']) {
+                    opponent.vx += opponent.speed * 0.15;
+                    opponent.facingRight = true;
+                }
+                if (keys['arrowup'] && opponent.isGrounded) {
+                    opponent.vy = -opponent.jumpForce;
+                    opponent.isGrounded = false;
+                }
+
+                const maxSpeedOpponent = opponent.speed;
+                if (opponent.vx > maxSpeedOpponent) opponent.vx = maxSpeedOpponent;
+                if (opponent.vx < -maxSpeedOpponent) opponent.vx = -maxSpeedOpponent;
+            }
+        }
+
+        // --- 경기장 그래픽 그리기 ---
+        function drawStadium() {
+            const fieldGrad = ctx.createLinearGradient(0, 0, 0, GAME_HEIGHT);
+            fieldGrad.addColorStop(0, '#020617');
+            fieldGrad.addColorStop(1, '#0f172a');
+            ctx.fillStyle = fieldGrad;
+            ctx.fillRect(0, 0, GAME_WIDTH, GAME_HEIGHT);
+
+            ctx.strokeStyle = 'rgba(30, 41, 59, 0.4)';
+            ctx.lineWidth = 4;
+            const stripeWidth = 80;
+            for (let i = 0; i < GAME_WIDTH; i += stripeWidth * 2) {
+                ctx.fillStyle = 'rgba(15, 23, 42, 0.4)';
+                ctx.fillRect(i, 0, stripeWidth, GROUND_Y);
+            }
+
+            ctx.strokeStyle = 'rgba(99, 102, 241, 0.2)';
+            ctx.lineWidth = 6;
+            ctx.beginPath();
+            ctx.moveTo(GAME_WIDTH / 2, 0);
+            ctx.lineTo(GAME_WIDTH / 2, GROUND_Y);
+            ctx.stroke();
+
+            ctx.beginPath();
+            ctx.arc(GAME_WIDTH / 2, GROUND_Y - 5, 120, Math.PI, 0);
+            ctx.stroke();
+
+            ctx.save();
+            ctx.strokeStyle = '#10b981';
+            ctx.shadowBlur = 12;
+            ctx.shadowColor = '#10b981';
+            ctx.lineWidth = 6;
+            ctx.beginPath();
+            ctx.moveTo(0, GROUND_Y);
+            ctx.lineTo(GAME_WIDTH, GROUND_Y);
+            ctx.stroke();
+            ctx.restore();
+
+            ctx.fillStyle = '#090d16';
+            ctx.fillRect(0, GROUND_Y + 3, GAME_WIDTH, GAME_HEIGHT - GROUND_Y);
+
+            drawGoal(0, GOAL_Y, GOAL_WIDTH, GOAL_HEIGHT, '#22d3ee', true); 
+            drawGoal(GAME_WIDTH - GOAL_WIDTH, GOAL_Y, GOAL_WIDTH, GOAL_HEIGHT, '#f43f5e', false); 
+        }
+
+        function drawGoal(x, y, w, h, color, isLeft) {
+            ctx.save();
+            ctx.strokeStyle = 'rgba(255, 255, 255, 0.08)';
+            ctx.lineWidth = 2;
+            const netSpacing = 15;
+            for (let i = 0; i < h; i += netSpacing) {
+                ctx.beginPath();
+                ctx.moveTo(x, y + i);
+                ctx.lineTo(x + w, y + i);
+                ctx.stroke();
+            }
+            for (let i = 0; i <= w; i += netSpacing) {
+                ctx.beginPath();
+                ctx.moveTo(x + i, y);
+                ctx.lineTo(x + i, y + h);
+                ctx.stroke();
+            }
+
+            ctx.strokeStyle = color;
+            ctx.shadowBlur = 15;
+            ctx.shadowColor = color;
+            ctx.lineWidth = 6;
+            ctx.lineCap = 'round';
+
+            ctx.beginPath();
+            if (isLeft) {
+                ctx.moveTo(x, y + h);
+                ctx.lineTo(x + w, y + h);
+                ctx.lineTo(x + w, y);
+                ctx.lineTo(x, y);
+            } else {
+                ctx.moveTo(x + w, y + h);
+                ctx.lineTo(x, y + h);
+                ctx.lineTo(x, y);
+                ctx.lineTo(x + w, y);
+            }
+            ctx.stroke();
+
+            ctx.restore();
+        }
+
+        // --- 골인 감지 판정 ---
+        function checkGoal() {
+            if (countdownActive) return;
+            if (isOnlineActive && !isHost) return;
+
+            if (ball.x < GOAL_WIDTH && ball.y + ball.radius > GOAL_Y) {
+                scoreRed++;
+                triggerGoalCelebration('red');
+            }
+            else if (ball.x > GAME_WIDTH - GOAL_WIDTH && ball.y + ball.radius > GOAL_Y) {
+                scoreBlue++;
+                triggerGoalCelebration('blue');
+            }
+        }
+
+        function triggerGoalCelebration(team) {
+            playSound('goal');
+            countdownActive = true;
+            
+            const scoreBlueEl = document.getElementById('score-blue');
+            const scoreRedEl = document.getElementById('score-red');
+            if (scoreBlueEl) scoreBlueEl.innerText = scoreBlue;
+            if (scoreRedEl) scoreRedEl.innerText = scoreRed;
+
+            const overlay = document.getElementById('goal-overlay');
+            const announce = document.getElementById('goal-announcement');
+            
+            if (team === 'blue') {
+                if (announce) {
+                    announce.innerText = `${player.name} 득점!`;
+                    announce.className = "text-lg md:text-2xl font-bold mt-2 text-cyan-400";
+                }
+                player.startCelebration(selectedCelebP1);
+                opponent.startSad();
+            } else {
+                if (announce) {
+                    announce.innerText = `${opponent.name} 득점!`;
+                    announce.className = "text-lg md:text-2xl font-bold mt-2 text-rose-400";
+                }
+                opponent.startCelebration(selectedCelebP2);
+                player.startSad();
+            }
+
+            if (overlay) overlay.classList.remove('hidden');
+
+            if (isOnlineActive && isHost) {
+                sendOnlineGameState();
+            }
+
+            setTimeout(() => {
+                if (overlay) overlay.classList.add('hidden');
+                resetPositions();
+                startGoalCountdown();
+            }, 2800);
+        }
+
+        function resetPositions() {
+            player.reset();
+            opponent.reset();
+            ball.reset();
+        }
+
+        // --- 카운트다운 ---
+        function startGoalCountdown() {
+            countdownActive = true;
+            const overlay = document.getElementById('countdown-overlay');
+            const text = document.getElementById('countdown-text');
+            if (overlay) overlay.classList.remove('hidden');
+            
+            let count = 3;
+            if (text) text.innerText = count;
+            playSound('bounce');
+
+            const interval = setInterval(() => {
+                count--;
+                if (count > 0) {
+                    if (text) text.innerText = count;
+                    playSound('bounce');
+                } else if (count === 0) {
+                    if (text) text.innerText = "START!";
+                    playSound('whistle');
+                } else {
+                    clearInterval(interval);
+                    if (overlay) overlay.classList.add('hidden');
+                    countdownActive = false;
+                }
+            }, 800);
+        }
+
+        // --- 메인 게임 루프 ---
+        function gameLoop() {
+            if (!gameActive || isPaused) return;
+
+            if (!countdownActive || player.isCelebrating || opponent.isCelebrating) {
+                handlePlayerControls();
+                
+                if (!isOnlineActive) {
+                    updateAI();
+                }
+
+                player.update();
+                opponent.update();
+                
+                if (!player.isCelebrating && !opponent.isCelebrating) {
+                    if (!isOnlineActive || isHost) {
+                        ball.update();
+                        handlePlayerToPlayerCollision();
+                        checkPlayerBallCollision(player);
+                        checkPlayerBallCollision(opponent);
+                        checkGoal();
+                    }
+                }
+
+                if (isOnlineActive) {
+                    sendOnlinePlayerState();
+                }
+            }
+
+            ctx.clearRect(0, 0, GAME_WIDTH, GAME_HEIGHT);
+            drawStadium();
+            
+            player.draw();
+            opponent.draw();
+            
+            if (!player.isCelebrating && !opponent.isCelebrating) {
+                ball.draw();
+            }
+
+            requestAnimationFrame(gameLoop);
+        }
+
+        function handlePlayerToPlayerCollision() {
+            let dx = opponent.x - player.x;
+            let dy = opponent.y - player.y;
+            let distance = Math.hypot(dx, dy);
+            let minDist = player.radius + opponent.radius;
+
+            if (distance < minDist) {
+                let nx = dx / distance;
+                let overlap = minDist - distance;
+                player.x -= nx * (overlap * 0.5);
+                opponent.x += nx * (overlap * 0.5);
+
+                let tempVx = player.vx;
+                player.vx = opponent.vx * 0.6;
+                opponent.vx = tempVx * 0.6;
+            }
+        }
+
+        // --- 게임 타이머 ---
+        function startTimer() {
+            if (timerInterval) clearInterval(timerInterval);
+            timerInterval = setInterval(() => {
+                if (isPaused || countdownActive) return;
+                if (isOnlineActive && !isHost) return;
+
+                gameTimeLeft--;
+                
+                const min = Math.floor(gameTimeLeft / 60).toString().padStart(2, '0');
+                const sec = (gameTimeLeft % 60).toString().padStart(2, '0');
+                const timerEl = document.getElementById('game-timer');
+                if (timerEl) timerEl.innerText = `${min}:${sec}`;
+
+                if (isOnlineActive && isHost) {
+                    sendOnlineGameState();
+                }
+
+                if (gameTimeLeft <= 0) {
+                    endGame();
+                }
+            }, 1000);
+        }
+
+        // --- 난이도 제어 ---
+        window.setDifficulty = function(diff) {
+            difficulty = diff;
+            const buttons = {
+                easy: document.getElementById('diff-easy'),
+                normal: document.getElementById('diff-normal'),
+                hard: document.getElementById('diff-hard')
+            };
+
+            for (const key in buttons) {
+                if (buttons[key]) {
+                    if (key === diff) {
+                        buttons[key].className = "py-1 text-xs font-bold rounded-lg bg-cyan-500/20 text-cyan-400 border border-cyan-500/50 transition";
+                    } else {
+                        buttons[key].className = "py-1 text-xs font-bold rounded-lg bg-slate-800 text-slate-400 border border-transparent transition";
+                    }
+                }
+            }
+        };
+
+        // --- 게임 모드 제어 ---
+        window.setGameMode = function(mode) {
+            gameMode = mode;
+            const btn1P = document.getElementById('mode-1p');
+            const btn2P = document.getElementById('mode-2p');
+            const btnOnline = document.getElementById('mode-online');
+            const diffPanel = document.getElementById('difficulty-setting-panel');
+            const onlinePanel = document.getElementById('online-lobby-panel');
+            const p2Label = document.getElementById('ai-char-label');
+            const p2Guide = document.getElementById('controls-p2-guide');
+            const mobileGuide = document.getElementById('mobile-guide-text');
+
+            if (btn1P) btn1P.className = "py-1.5 text-xs font-bold rounded-lg bg-slate-800 text-slate-400 border border-transparent transition";
+            if (btn2P) btn2P.className = "py-1.5 text-xs font-bold rounded-lg bg-slate-800 text-slate-400 border border-transparent transition";
+            if (btnOnline) btnOnline.className = "py-1.5 text-xs font-bold rounded-lg bg-slate-800 text-slate-400 border border-transparent transition";
+
+            if (onlinePanel) onlinePanel.classList.add('hidden');
+            if (diffPanel) diffPanel.classList.remove('hidden');
+
+            if (mode === '1p') {
+                if (btn1P) btn1P.className = "py-1.5 text-xs font-bold rounded-lg bg-cyan-500/20 text-cyan-400 border border-cyan-500/50 transition";
+                if (p2Label) p2Label.innerText = "PLAYER 2 (BOT)";
+                if (p2Guide) {
+                    p2Guide.innerHTML = `
+                        <span class="font-bold text-rose-400 block mb-0.5">Player 2 (BOT) 조작</span>
+                        AI가 난이도에 따라<br>자동으로 움직입니다
+                    `;
+                }
+                if (mobileGuide) {
+                    mobileGuide.innerHTML = "화면 터치패드로<br>P1을 조작하세요.";
+                }
+            } else if (mode === '2p') {
+                if (btn2P) btn2P.className = "py-1.5 text-xs font-bold rounded-lg bg-rose-500/20 text-rose-400 border border-rose-500/50 transition";
+                if (diffPanel) diffPanel.classList.add('hidden');
+                if (p2Label) p2Label.innerText = "PLAYER 2";
+                if (p2Guide) {
+                    p2Guide.innerHTML = `
+                        <span class="font-bold text-rose-400 block mb-0.5">Player 2 (RED) 조작</span>
+                        ← / →: 좌우 이동<br>
+                        ↑: 점프
+                    `;
+                }
+                if (mobileGuide) {
+                    mobileGuide.innerHTML = "2인용은 하나의 키보드를<br>함께 사용해야 합니다.";
+                }
+            } else if (mode === 'online') {
+                if (btnOnline) btnOnline.className = "py-1.5 text-xs font-bold rounded-lg bg-amber-500/20 text-amber-400 border border-amber-500/50 transition";
+                if (diffPanel) diffPanel.classList.add('hidden');
+                if (onlinePanel) onlinePanel.classList.remove('hidden');
+                if (p2Label) p2Label.innerText = "PLAYER 2 (ONLINE)";
+                if (p2Guide) {
+                    p2Guide.innerHTML = `
+                        <span class="font-bold text-rose-400 block mb-0.5">실시간 온라인 매치</span>
+                        친구를 방으로 초대하여<br>실시간 1대1 대결을 하세요!
+                    `;
+                }
+                if (mobileGuide) {
+                    mobileGuide.innerHTML = "온라인 대전은 원격 기기의<br>플레이어와 동기화됩니다.";
+                }
+            }
+            playSound('bounce');
+        };
+
+        // --- 캐릭터 선택 대상 변경 ---
+        window.setSelectorPlayer = function(playerNum) {
+            selectingPlayer = playerNum;
+            const p1Btn = document.getElementById('selector-p1');
+            const p2Btn = document.getElementById('selector-p2');
+
+            if (playerNum === 1) {
+                if (p1Btn) p1Btn.className = "px-2 py-0.5 text-[10px] font-extrabold rounded bg-cyan-500/20 text-cyan-400 border border-cyan-500/50";
+                if (p2Btn) p2Btn.className = "px-2 py-0.5 text-[10px] font-extrabold rounded bg-slate-800 text-slate-400 border border-transparent";
+                
+                updateCharacterSelectionGrid(selectedCharP1);
+                updateCelebrationSelectionGrid(selectedCelebP1);
+                updateCharacterInfoPanel(selectedCharP1);
+            } else {
+                if (p1Btn) p1Btn.className = "px-2 py-0.5 text-[10px] font-extrabold rounded bg-slate-800 text-slate-400 border border-transparent";
+                if (p2Btn) p2Btn.className = "px-2 py-0.5 text-[10px] font-extrabold rounded bg-rose-500/20 text-rose-400 border border-rose-500/50";
+                
+                updateCharacterSelectionGrid(selectedCharP2);
+                updateCelebrationSelectionGrid(selectedCelebP2);
+                updateCharacterInfoPanel(selectedCharP2);
+            }
+            playSound('bounce');
+        };
+
+        // --- 캐릭터 & 세레머니 선택 UI 연동 ---
+        function createCharacterSelectionUI() {
+            updateCharacterSelectionGrid(selectedCharP1);
+            updateCelebrationSelectionGrid(selectedCelebP1);
+            updateCharacterInfoPanel(selectedCharP1);
+        }
+
+        function updateCharacterSelectionGrid(activeId) {
+            const grid = document.getElementById('char-selection-grid');
+            if (!grid) return;
+            grid.innerHTML = '';
+
+            CHARACTERS.forEach((char) => {
+                const btn = document.createElement('button');
+                btn.type = 'button';
+                
+                let borderStyle = "border-slate-800 bg-slate-950 hover:border-slate-700";
+                if (char.id === activeId) {
+                    borderStyle = selectingPlayer === 1 
+                        ? 'border-cyan-400 bg-cyan-500/10' 
+                        : 'border-rose-400 bg-rose-500/10';
+                }
+
+                btn.className = `p-1 rounded-xl flex flex-col items-center justify-center border-2 transition active:scale-95 ${borderStyle}`;
+                btn.id = `char-btn-${char.id}`;
+                btn.onclick = () => selectCharacter(char.id);
+
+                btn.innerHTML = `
+                    <span class="w-4 h-4 rounded-full mb-1 inline-block" style="background-color: ${char.color}; box-shadow: 0 0 8px ${char.color}"></span>
+                    <span class="text-[9px] font-bold text-slate-300 block truncate w-full text-center">${char.name}</span>
+                `;
+                grid.appendChild(btn);
+            });
+        }
+
+        function updateCelebrationSelectionGrid(activeCelebId) {
+            const grid = document.getElementById('celeb-selection-grid');
+            if (!grid) return;
+            grid.innerHTML = '';
+
+            CELEBRATIONS.forEach((celeb) => {
+                const btn = document.createElement('button');
+                btn.type = 'button';
+
+                let borderStyle = "border-slate-800 bg-slate-950 hover:border-slate-700 text-slate-400";
+                if (celeb.id === activeCelebId) {
+                    borderStyle = selectingPlayer === 1
+                        ? 'border-cyan-400 bg-cyan-500/10 text-cyan-400 font-extrabold'
+                        : 'border-rose-400 bg-rose-500/10 text-rose-400 font-extrabold';
+                }
+
+                btn.className = `py-1 px-1.5 text-[10px] rounded-lg border-2 transition active:scale-95 text-center truncate ${borderStyle}`;
+                btn.id = `celeb-btn-${celeb.id}`;
+                btn.onclick = () => selectCelebration(celeb.id);
+                btn.innerText = celeb.name;
+
+                grid.appendChild(btn);
+            });
+
+            const currentCelebObj = CELEBRATIONS.find(c => c.id === activeCelebId);
+            const descEl = document.getElementById('celeb-info-desc');
+            if (descEl) descEl.innerText = currentCelebObj ? currentCelebObj.desc : '';
+        }
+
+        function selectCharacter(id) {
+            if (selectingPlayer === 1) {
+                selectedCharP1 = id;
+            } else {
+                selectedCharP2 = id;
+            }
+
+            updateCharacterSelectionGrid(id);
+            updateCharacterInfoPanel(id);
+            playSound('bounce');
+        }
+
+        function selectCelebration(celebId) {
+            if (selectingPlayer === 1) {
+                selectedCelebP1 = celebId;
+            } else {
+                selectedCelebP2 = celebId;
+            }
+
+            updateCelebrationSelectionGrid(celebId);
+            playSound('bounce');
+        }
+
+        function updateCharacterInfoPanel(id) {
+            const char = CHARACTERS[id];
+            
+            const nameEl = document.getElementById('char-info-name');
+            const descEl = document.getElementById('char-info-desc');
+            if (nameEl) nameEl.innerText = char.name;
+            if (descEl) descEl.innerText = char.desc;
+            
+            const bubble = document.getElementById('char-preview-bubble');
+            if (bubble) {
+                bubble.style.borderColor = char.color + "80";
+                const innerCircle = bubble.querySelector('span');
+                if (innerCircle) {
+                    innerCircle.style.backgroundColor = char.color;
+                    innerCircle.style.boxShadow = `0 0 10px ${char.color}`;
+                }
+            }
+
+            const speedStars = Math.round((char.speed / 9) * 5);
+            const jumpStars = Math.round((char.jumpForce / 20) * 5);
+
+            const speedEl = document.getElementById('stat-speed-stars');
+            const jumpEl = document.getElementById('stat-jump-stars');
+            if (speedEl) speedEl.innerText = "★".repeat(speedStars) + "☆".repeat(5 - speedStars);
+            if (jumpEl) jumpEl.innerText = "★".repeat(jumpStars) + "☆".repeat(5 - jumpStars);
+        }
+
+        // --- 🌐 온라인 멀티플레이 실시간 연동 핵심 로직 ---
+        
+        // 방 만들기 (호스트)
+        window.createOnlineRoom = async function() {
+            const db = window.firebaseDb;
+            if (!db) {
+                alert("온라인 모드를 사용할 수 없는 환경입니다.");
+                return;
+            }
+            try {
+                const code = Math.floor(100000 + Math.random() * 900000).toString();
+                roomCode = code;
+                isHost = true;
+                isOnlineActive = true;
+
+                const roomRef = doc(db, 'artifacts', window.firebaseAppId, 'public', 'data', 'rooms', roomCode);
+                
+                await setDoc(roomRef, {
+                    roomCode: roomCode,
+                    hostId: window.myUserId,
+                    guestId: null,
+                    hostChar: selectedCharP1,
+                    hostCeleb: selectedCelebP1,
+                    guestChar: null,
+                    guestCeleb: null,
+                    gameStarted: false,
+                    gameTimeLeft: 120,
+                    scoreBlue: 0,
+                    scoreRed: 0,
+                    p1X: 250, p1Y: GROUND_Y - 45, p1Vx: 0, p1Vy: 0,
+                    p2X: 950, p2Y: GROUND_Y - 45, p2Vx: 0, p2Vy: 0,
+                    ballX: GAME_WIDTH / 2, ballY: 200, ballVx: 0, ballVy: 0,
+                    p1Celebrating: false, p1CelebrationType: 'siuu_fail', p1Sad: false,
+                    p2Celebrating: false, p2CelebrationType: 'worm', p2Sad: false,
+                    lastUpdated: Date.now()
+                });
+
+                const statusEl = document.getElementById('room-status-info');
+                if (statusEl) {
+                    statusEl.innerHTML = `
+                        <span class="text-emerald-400 font-bold">방 생성 완료!</span><br>
+                        친구 참가 대기 중... <span class="text-yellow-400 text-lg font-mono font-black">${roomCode}</span>
+                    `;
+                }
+
+                listenToOnlineRoom();
+            } catch (err) {
+                console.error("Room creation failed:", err);
+            }
+        };
+
+        // 방 참여하기 (게스트)
+        window.joinOnlineRoom = async function() {
+            const db = window.firebaseDb;
+            const codeInput = document.getElementById('room-code-input');
+            const inputCode = codeInput ? codeInput.value.trim() : "";
+            if (!db || !inputCode) {
+                alert("코드를 입력해 주세요.");
+                return;
+            }
+            try {
+                const roomRef = doc(db, 'artifacts', window.firebaseAppId, 'public', 'data', 'rooms', inputCode);
+                const snap = await getDoc(roomRef);
+
+                const statusEl = document.getElementById('room-status-info');
+
+                if (!snap.exists()) {
+                    if (statusEl) statusEl.innerHTML = `<span class="text-rose-400 font-bold">방을 찾을 수 없습니다! 코드를 확인하세요.</span>`;
+                    return;
+                }
+
+                const data = snap.data();
+                if (data.guestId && data.guestId !== window.myUserId) {
+                    if (statusEl) statusEl.innerHTML = `<span class="text-rose-400 font-bold">이미 가득 찬 방입니다!</span>`;
+                    return;
+                }
+
+                roomCode = inputCode;
+                isHost = false;
+                isOnlineActive = true;
+
+                await updateDoc(roomRef, {
+                    guestId: window.myUserId,
+                    guestChar: selectedCharP1, 
+                    guestCeleb: selectedCelebP1,
+                    gameStarted: true,
+                    lastUpdated: Date.now()
+                });
+
+                if (statusEl) statusEl.innerHTML = `<span class="text-cyan-400 font-bold">방 참가 중... 게임 시작 대기!</span>`;
+
+                listenToOnlineRoom();
+            } catch (err) {
+                console.error("Join failed:", err);
+            }
+        };
+
+        function listenToOnlineRoom() {
+            const db = window.firebaseDb;
+            if (!db || !roomCode) return;
+
+            if (onlineUnsubscribe) onlineUnsubscribe();
+
+            const roomRef = doc(db, 'artifacts', window.firebaseAppId, 'public', 'data', 'rooms', roomCode);
+
+            onlineUnsubscribe = onSnapshot(roomRef, (snapshot) => {
+                if (!snapshot.exists()) return;
+
+                const data = snapshot.data();
+
+                const statusEl = document.getElementById('room-status-info');
+
+                if (isHost && data.guestId && !data.gameStarted) {
+                    selectedCharP2 = data.guestChar !== null ? data.guestChar : selectedCharP2;
+                    selectedCelebP2 = data.guestCeleb !== null ? data.guestCeleb : selectedCelebP2;
+                    
+                    updateDoc(roomRef, {
+                        gameStarted: true,
+                        guestChar: selectedCharP2,
+                        guestCeleb: selectedCelebP2
+                    });
+
+                    if (statusEl) statusEl.innerHTML = `<span class="text-emerald-400 font-bold">친구가 참가했습니다! 곧 시작합니다.</span>`;
+                    
+                    setTimeout(() => {
+                        startGame();
+                    }, 1000);
+                }
+
+                if (!isHost) {
+                    if (data.gameStarted && !gameActive) {
+                        selectedCharP1 = data.hostChar;
+                        selectedCelebP1 = data.hostCeleb;
+                        selectedCharP2 = data.guestChar;
+                        selectedCelebP2 = data.guestCeleb;
+                        const modal = document.getElementById('menu-modal');
+                        if (modal) modal.classList.add('hidden');
+                        startGame();
+                    }
+                }
+
+                if (gameActive) {
+                    if (isHost) {
+                        opponent.x = data.p2X;
+                        opponent.y = data.p2Y;
+                        opponent.vx = data.p2Vx;
+                        opponent.vy = data.p2Vy;
+                        opponent.facingRight = data.p2FacingRight !== undefined ? data.p2FacingRight : opponent.facingRight;
+                        opponent.isCelebrating = data.p2Celebrating;
+                        opponent.isSad = data.p2Sad;
+                    } else {
+                        player.x = data.p1X;
+                        player.y = data.p1Y;
+                        player.vx = data.p1Vx;
+                        player.vy = data.p1Vy;
+                        player.facingRight = data.p1FacingRight !== undefined ? data.p1FacingRight : player.facingRight;
+                        player.isCelebrating = data.p1Celebrating;
+                        player.isSad = data.p1Sad;
+
+                        ball.x = data.ballX;
+                        ball.y = data.ballY;
+                        ball.vx = data.ballVx;
+                        ball.vy = data.ballVy;
+
+                        opponent.isCelebrating = data.p2Celebrating;
+                        opponent.isSad = data.p2Sad;
+
+                        if (scoreBlue !== data.scoreBlue || scoreRed !== data.scoreRed) {
+                            scoreBlue = data.scoreBlue;
+                            scoreRed = data.scoreRed;
+                            const scoreBlueEl = document.getElementById('score-blue');
+                            const scoreRedEl = document.getElementById('score-red');
+                            if (scoreBlueEl) scoreBlueEl.innerText = scoreBlue;
+                            if (scoreRedEl) scoreRedEl.innerText = scoreRed;
+                        }
+
+                        gameTimeLeft = data.gameTimeLeft;
+                        const min = Math.floor(gameTimeLeft / 60).toString().padStart(2, '0');
+                        const sec = (gameTimeLeft % 60).toString().padStart(2, '0');
+                        const timerEl = document.getElementById('game-timer');
+                        if (timerEl) timerEl.innerText = `${min}:${sec}`;
+                    }
+                }
+            }, (error) => {
+                console.error("Firestore listen error:", error);
+            });
+        }
+
+        async function sendOnlinePlayerState() {
+            const db = window.firebaseDb;
+            if (!db || !roomCode) return;
+
+            const roomRef = doc(db, 'artifacts', window.firebaseAppId, 'public', 'data', 'rooms', roomCode);
+            try {
+                if (isHost) {
+                    await updateDoc(roomRef, {
+                        p1X: player.x,
+                        p1Y: player.y,
+                        p1Vx: player.vx,
+                        p1Vy: player.vy,
+                        p1FacingRight: player.facingRight,
+                        p1Celebrating: player.isCelebrating,
+                        p1Sad: player.isSad,
+                        lastUpdated: Date.now()
+                    });
+                } else {
+                    await updateDoc(roomRef, {
+                        p2X: opponent.x,
+                        p2Y: opponent.y,
+                        p2Vx: opponent.vx,
+                        p2Vy: opponent.vy,
+                        p2FacingRight: opponent.facingRight,
+                        p2Celebrating: opponent.isCelebrating,
+                        p2Sad: opponent.isSad,
+                        lastUpdated: Date.now()
+                    });
+                }
+            } catch (err) {
+                console.error("Failed to transmit coordinate payload:", err);
+            }
+        }
+
+        async function sendOnlineGameState() {
+            const db = window.firebaseDb;
+            if (!db || !roomCode || !isHost) return;
+
+            const roomRef = doc(db, 'artifacts', window.firebaseAppId, 'public', 'data', 'rooms', roomCode);
+            try {
+                await updateDoc(roomRef, {
+                    ballX: ball.x,
+                    ballY: ball.y,
+                    ballVx: ball.vx,
+                    ballVy: ball.vy,
+                    scoreBlue: scoreBlue,
+                    scoreRed: scoreRed,
+                    gameTimeLeft: gameTimeLeft,
+                    lastUpdated: Date.now()
+                });
+            } catch (err) {
+                console.error("Failed to transmit game metadata payload:", err);
+            }
+        }
+
+        // --- 경기 개시 ---
+        function startGame() {
+            if (audioCtx.state === 'suspended') {
+                audioCtx.resume();
+            }
+
+            const charP1 = CHARACTERS[selectedCharP1];
+            player.applyConfig(charP1);
+            player.celebrationType = selectedCelebP1; 
+            
+            // 오류 해결 포인트: Null 검사 후 대입 처리
+            const p1NameEl = document.getElementById('player-char-name');
+            if (p1NameEl) {
+                p1NameEl.innerText = charP1.name;
+                p1NameEl.style.color = charP1.color;
+            }
+
+            if (!isOnlineActive) {
+                opponent.isAI = (gameMode === '1p');
+                
+                let finalP2Id = selectedCharP2;
+                if (gameMode === '1p' && selectedCharP1 === selectedCharP2) {
+                    finalP2Id = (selectedCharP2 + 1) % CHARACTERS.length;
+                }
+                
+                if (gameMode === '1p') {
+                    const randomCeleb = CELEBRATIONS[Math.floor(Math.random() * CELEBRATIONS.length)].id;
+                    selectedCelebP2 = randomCeleb;
+                }
+
+                const charP2 = CHARACTERS[finalP2Id];
+                opponent.applyConfig(charP2);
+                opponent.celebrationType = selectedCelebP2; 
+                
+                const p2NameEl = document.getElementById('ai-char-name');
+                if (p2NameEl) {
+                    p2NameEl.innerText = charP2.name;
+                    p2NameEl.style.color = charP2.color;
+                }
+            } else {
+                opponent.isAI = false;
+                const charP2 = CHARACTERS[selectedCharP2];
+                opponent.applyConfig(charP2);
+                opponent.celebrationType = selectedCelebP2;
+                
+                const p2NameEl = document.getElementById('ai-char-name');
+                if (p2NameEl) {
+                    p2NameEl.innerText = charP2.name;
+                    p2NameEl.style.color = charP2.color;
+                }
+            }
+
+            scoreBlue = 0;
+            scoreRed = 0;
+            gameTimeLeft = 120;
+            
+            const scoreBlueEl = document.getElementById('score-blue');
+            const scoreRedEl = document.getElementById('score-red');
+            const timerEl = document.getElementById('game-timer');
+            const statusEl = document.getElementById('game-status-text');
+
+            if (scoreBlueEl) scoreBlueEl.innerText = "0";
+            if (scoreRedEl) scoreRedEl.innerText = "0";
+            if (timerEl) timerEl.innerText = "02:00";
+            if (statusEl) statusEl.innerText = "경기 중";
+
+            const modal = document.getElementById('menu-modal');
+            if (modal) modal.classList.add('hidden');
+            
+            gameActive = true;
+            isPaused = false;
+            
+            resetPositions();
+            startTimer();
+            startGoalCountdown();
+            
+            requestAnimationFrame(gameLoop);
+        }
+
+        function endGame() {
+            gameActive = false;
+            clearInterval(timerInterval);
+            playSound('whistle');
+
+            let resultTitle = "";
+            let resultDesc = "";
+
+            if (scoreBlue > scoreRed) {
+                resultTitle = "🏆 Player 1 승리! 🏆";
+                resultDesc = `${player.name} 선수가 ${scoreBlue} 대 ${scoreRed}로 우승컵을 들어올렸습니다!`;
+            } else if (scoreBlue < scoreRed) {
+                if (gameMode === '1p') {
+                    resultTitle = "🤖 AI 우승 (패배) 🤖";
+                    resultDesc = `AI ${opponent.name}이 ${scoreRed} 대 ${scoreBlue}로 매치를 승리했습니다. 코믹 세레머니 전술을 연마해 보세요!`;
+                } else if (isOnlineActive) {
+                    resultTitle = "🤝 패배 🤝";
+                    resultDesc = `상대 플레이어 ${opponent.name} 선수가 ${scoreRed} 대 ${scoreBlue}로 승리를 거머쥐었습니다!`;
+                } else {
+                    resultTitle = "🏆 Player 2 승리! 🏆";
+                    resultDesc = `${opponent.name} 선수가 ${scoreRed} 대 ${scoreBlue}로 경기에서 우승했습니다!`;
+                }
+            } else {
+                resultTitle = "🤝 무승부! 🤝";
+                resultDesc = `${scoreBlue} 대 ${scoreBlue}로 치열했던 무대가 무승부로 종료되었습니다.`;
+            }
+
+            const titleEl = document.getElementById('modal-title');
+            const descEl = document.getElementById('modal-desc');
+            const startBtn = document.getElementById('btn-start');
+            const statusEl = document.getElementById('game-status-text');
+
+            if (titleEl) titleEl.innerText = resultTitle;
+            if (descEl) descEl.innerText = resultDesc;
+            if (startBtn) startBtn.innerText = "다시 도전하기";
+            
+            const modal = document.getElementById('menu-modal');
+            if (modal) modal.classList.remove('hidden');
+            if (statusEl) statusEl.innerText = "경기 종료";
+            
+            if (isOnlineActive && isHost) {
+                const db = window.firebaseDb;
+                if (db && roomCode) {
+                    const roomRef = doc(db, 'artifacts', window.firebaseAppId, 'public', 'data', 'rooms', roomCode);
+                    deleteDoc(roomRef).catch(err => console.log("cleanup error:", err));
+                }
+            }
+            
+            isOnlineActive = false;
+            roomCode = "";
+        }
+
+        const pauseBtn = document.getElementById('btn-pause');
+        if (pauseBtn) {
+            pauseBtn.addEventListener('click', () => {
+                if (!gameActive) return;
+
+                if (isOnlineActive) {
+                    alert("실시간 온라인 대전 중에는 일시 정지할 수 없습니다!");
+                    return;
+                }
+
+                if (!isPaused) {
+                    isPaused = true;
+                    pauseBtn.innerText = "계속하기";
+                    
+                    const statusEl = document.getElementById('game-status-text');
+                    if (statusEl) statusEl.innerText = "일시정지됨";
+                    
+                    const titleEl = document.getElementById('modal-title');
+                    const descEl = document.getElementById('modal-desc');
+                    const startBtn = document.getElementById('btn-start');
+
+                    if (titleEl) titleEl.innerText = "PAUSED";
+                    if (descEl) descEl.innerText = "하프타임입니다. 전술을 정비한 뒤 다시 경기를 속개해 보세요!";
+                    if (startBtn) startBtn.innerText = "이어서 경기하기";
+                    
+                    const modal = document.getElementById('menu-modal');
+                    if (modal) modal.classList.remove('hidden');
+                }
+            });
+        }
+
+        const startBtn = document.getElementById('btn-start');
+        if (startBtn) {
+            startBtn.addEventListener('click', () => {
+                if (isPaused) {
+                    isPaused = false;
+                    const pauseBtn = document.getElementById('btn-pause');
+                    if (pauseBtn) pauseBtn.innerText = "일시정지";
+                    
+                    const statusEl = document.getElementById('game-status-text');
+                    if (statusEl) statusEl.innerText = "경기 중";
+                    
+                    const modal = document.getElementById('menu-modal');
+                    if (modal) modal.classList.add('hidden');
+                    requestAnimationFrame(gameLoop);
+                } else {
+                    if (gameMode === 'online') {
+                        if (!roomCode) {
+                            alert("온라인 매치를 하려면 방을 먼저 만들거나 참여 코드를 입력해야 합니다!");
+                            return;
+                        }
+                        if (isHost) {
+                            startGame();
+                        }
+                    } else {
+                        isOnlineActive = false;
+                        startGame();
+                    }
+                }
+            });
+        }
+
+        createCharacterSelectionUI();
+        drawStadium();
+        player.draw();
+        opponent.draw();
+        ball.draw();
+    </script>
+</body>
+</html>
